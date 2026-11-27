@@ -1,0 +1,16 @@
+[package]
+name = "mk-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "mkultra-service"
+path = "src/main.rs"
+
+[dependencies]
+mk-core.workspace = true
+anyhow.workspace = true
+log.workspace = true
+windows-service = "0.8"
