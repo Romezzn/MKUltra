@@ -8,6 +8,7 @@ pub mod apply;
 pub mod config;
 pub mod discovery;
 pub mod error;
+pub mod hotplug;
 pub mod hidpp;
 pub mod layout;
 pub mod keys;

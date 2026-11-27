@@ -22,6 +22,12 @@ el ratón y el teclado sin instalar G HUB ni ningún driver. Consta de tres piez
 | **Servicio** | `mkultra-service.exe` | Servicio de Windows (LocalSystem, inicio automático): aplica tu configuración **desde el arranque, antes de iniciar sesión**, y de nuevo al reconectar o despertar un dispositivo |
 | **Agente** | `mkultra.exe --agent` | Corre en tu sesión: ejecuta las **macros** de las teclas G, los bancos M1–M3 y la grabación con MR |
 
+**Detección automática**: al enchufar un dispositivo o encender uno inalámbrico,
+MK//ULTRA lo detecta al momento (avisos de conexión de Windows y del receptor
+LIGHTSPEED). Si es un **ratón o un teclado** aparece en la app con la etiqueta
+*NUEVO* y el servicio le aplica su configuración guardada; cualquier otro
+dispositivo se ignora.
+
 Dispositivos probados en hardware real: **G502 LIGHTSPEED** (receptor `046d:c539`) y
 **G815** (`046d:c33f`). Cualquier dispositivo Logitech que exponga las mismas
 *features* HID++ debería funcionar; el panel de diagnóstico muestra cuáles tiene el tuyo.

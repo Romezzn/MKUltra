@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mk_core::apply::apply_changes;
@@ -49,6 +50,8 @@ pub enum Event {
     Status { key: String, status: Status, online: bool },
     Log { ok: bool, text: String },
     Onboard { key: String, result: Result<OnboardSnapshot, String> },
+    /// A mouse/keyboard appeared after startup.
+    Arrived { key: String },
 }
 
 pub struct Worker {
@@ -57,7 +60,9 @@ pub struct Worker {
 }
 
 const STATUS_EVERY: Duration = Duration::from_secs(4);
-const RESCAN_EVERY: Duration = Duration::from_secs(5);
+/// Safety net in case a hot-plug notification is missed.
+const FALLBACK_SCAN: Duration = Duration::from_secs(15);
+const HOTPLUG_SETTLE: Duration = Duration::from_millis(400);
 
 pub fn spawn(ctx: egui::Context) -> Worker {
     let (tx, cmd_rx) = mpsc::channel::<Command>();
@@ -67,6 +72,31 @@ pub fn spawn(ctx: egui::Context) -> Worker {
         .spawn(move || run(cmd_rx, evt_tx, ctx))
         .expect("spawn worker");
     Worker { tx, rx }
+}
+
+struct Iface {
+    info: discovery::InterfaceInfo,
+    transport: Arc<mk_core::transport::Transport>,
+}
+
+/// Add a device if it is a mouse or keyboard; anything else is ignored.
+/// Returns true when the device list changed.
+fn adopt(devices: &mut HashMap<String, Live>, dev: LogiDevice, initial: bool, send: &dyn Fn(Event)) -> bool {
+    if !discovery::is_managed(&dev) {
+        log::debug!("ignored {} ({:?})", dev.name, dev.kind);
+        return false;
+    }
+    let key = dev.key();
+    if devices.contains_key(&key) {
+        return false;
+    }
+    if !initial {
+        let kind = if dev.kind == DeviceKind::Keyboard { "teclado" } else { "ratón" };
+        send(Event::Log { ok: true, text: format!("Nuevo {kind} detectado: {}", dev.name) });
+        send(Event::Arrived { key: key.clone() });
+    }
+    devices.insert(key, Live { dev, sent: None, online: true });
+    true
 }
 
 struct Live {
@@ -84,9 +114,13 @@ fn run(cmd_rx: Receiver<Command>, tx: Sender<Event>, ctx: egui::Context) {
         }
     };
     let mut devices: HashMap<String, Live> = HashMap::new();
-    let mut interfaces: Vec<String> = Vec::new();
+    let mut ifaces: HashMap<String, Iface> = HashMap::new();
     let mut last_status = Instant::now() - STATUS_EVERY;
-    let mut last_scan = Instant::now() - RESCAN_EVERY;
+    let mut last_scan = Instant::now() - FALLBACK_SCAN;
+    let mut initial = true;
+    let (hp_tx, hp_rx) = mpsc::channel();
+    let _watcher = mk_core::hotplug::watch(hp_tx);
+    let mut hotplug_at: Option<Instant> = None;
     let send = move |e: Event| {
         let _ = tx.send(e);
         ctx.request_repaint();
@@ -122,28 +156,100 @@ fn run(cmd_rx: Receiver<Command>, tx: Sender<Event>, ctx: egui::Context) {
             live.sent = Some(config);
         }
 
-        if rescan || last_scan.elapsed() >= RESCAN_EVERY {
+        // Hot-plug events arrive in bursts (one per HID collection): wait for
+        // the burst to settle, then rescan once.
+        while hp_rx.try_recv().is_ok() {
+            hotplug_at = Some(Instant::now());
+        }
+        let dead = ifaces.values().any(|i| !i.transport.is_alive());
+        let settle = hotplug_at.is_some_and(|t| t.elapsed() >= HOTPLUG_SETTLE);
+        let mut changed = false;
+        if rescan || settle || dead || last_scan.elapsed() >= FALLBACK_SCAN {
+            hotplug_at = None;
             last_scan = Instant::now();
             let _ = api.refresh_devices();
             let present = discovery::list_interfaces(&api);
-            let ids: Vec<String> = present.iter().map(|i| format!("{}|{:?}", i.id(), i.long_path)).collect();
-            let dead = devices.values().any(|l| !l.dev.transport.is_alive());
-            if ids != interfaces || dead || rescan {
-                interfaces = ids;
-                let mut previous: HashMap<String, Option<DeviceConfig>> =
-                    devices.drain().map(|(k, l)| (k, l.sent)).collect();
-                for info in &present {
-                    for dev in discovery::connect_interface(&api, info, swid::GUI) {
-                        let key = dev.key();
-                        let sent = previous.remove(&key).flatten();
-                        devices.insert(key, Live { dev, sent, online: true });
+            let present_keys: Vec<String> = present.iter().map(discovery::interface_key).collect();
+
+            // Interfaces that went away (unplugged, or handles broken by sleep).
+            let gone: Vec<String> = ifaces
+                .iter()
+                .filter(|(k, i)| !present_keys.contains(k) || !i.transport.is_alive())
+                .map(|(k, _)| k.clone())
+                .collect();
+            for k in gone {
+                if let Some(iface) = ifaces.remove(&k) {
+                    devices.retain(|_, l| {
+                        let on_it = Arc::ptr_eq(&l.dev.transport, &iface.transport);
+                        if on_it {
+                            send(Event::Log { ok: false, text: format!("Desconectado: {}", l.dev.name) });
+                        }
+                        !on_it
+                    });
+                    changed = true;
+                }
+            }
+            // New interfaces, and on a manual rescan any silent receiver slot.
+            for info in present {
+                let key = discovery::interface_key(&info);
+                if !ifaces.contains_key(&key) {
+                    let Some(transport) = discovery::open_interface(&api, &info, swid::GUI) else { continue };
+                    for dev in discovery::probe_interface(&transport, &info) {
+                        changed |= adopt(&mut devices, dev, initial, &send);
+                    }
+                    ifaces.insert(key, Iface { info, transport });
+                } else if rescan {
+                    let iface = &ifaces[&key];
+                    if iface.info.is_receiver() {
+                        for idx in 1..=6u8 {
+                            let known = devices.values().any(|l| Arc::ptr_eq(&l.dev.transport, &iface.transport) && l.dev.index == idx);
+                            if !known {
+                                if let Some(dev) = discovery::connect_index(&iface.transport, &iface.info, idx) {
+                                    changed |= adopt(&mut devices, dev, initial, &send);
+                                }
+                            }
+                        }
                     }
                 }
-                let mut snaps: Vec<Snapshot> = devices.iter().map(|(k, l)| snapshot(k, l)).collect();
-                snaps.sort_by_key(|s| (s.kind != DeviceKind::Mouse, s.name.clone()));
-                send(Event::Devices(snaps));
-                last_status = Instant::now();
             }
+            if initial {
+                changed = true;
+                initial = false;
+            }
+        }
+
+        // Wireless devices switching on/off behind a receiver.
+        for iface in ifaces.values() {
+            if !iface.info.is_receiver() {
+                continue;
+            }
+            for n in iface.transport.take_notifications() {
+                let Some((idx, up)) = discovery::link_notice(&n) else { continue };
+                let existing = devices.values_mut().find(|l| Arc::ptr_eq(&l.dev.transport, &iface.transport) && l.dev.index == idx);
+                match existing {
+                    Some(l) => {
+                        if l.online != up {
+                            l.online = up;
+                            last_status = Instant::now() - STATUS_EVERY; // refresh status now
+                        }
+                    }
+                    None if up => {
+                        // Give the device a moment to finish its link handshake.
+                        std::thread::sleep(Duration::from_millis(300));
+                        if let Some(dev) = discovery::connect_index(&iface.transport, &iface.info, idx) {
+                            changed |= adopt(&mut devices, dev, false, &send);
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+
+        if changed {
+            let mut snaps: Vec<Snapshot> = devices.iter().map(|(k, l)| snapshot(k, l)).collect();
+            snaps.sort_by_key(|s| (s.kind != DeviceKind::Mouse, s.name.clone()));
+            send(Event::Devices(snaps));
+            last_status = Instant::now();
         }
 
         if last_status.elapsed() >= STATUS_EVERY {

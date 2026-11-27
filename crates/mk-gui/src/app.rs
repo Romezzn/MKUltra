@@ -41,6 +41,8 @@ pub struct App {
     booted: Instant,
     shot: Option<(String, bool)>,
     onboard: HashMap<String, crate::onboard_ui::OnboardState>,
+    /// Devices that appeared after startup, for the "NUEVO" tag.
+    arrived: HashMap<String, Instant>,
     macro_ui: crate::macro_ui::MacroUi,
 }
 
@@ -66,6 +68,7 @@ impl App {
             booted: Instant::now(),
             shot: std::env::var("MKULTRA_SHOT").ok().map(|p| (p, false)),
             onboard: HashMap::new(),
+            arrived: HashMap::new(),
             macro_ui: Default::default(),
         }
     }
@@ -96,6 +99,11 @@ impl App {
                 }
                 Event::Log { ok, text } => self.push_log(ok, text),
                 Event::Onboard { key, result } => self.onboard.entry(key).or_default().set_snapshot(result),
+                Event::Arrived { key } => {
+                    // Bring the new device into view.
+                    self.selected = Some(key.clone());
+                    self.arrived.insert(key, Instant::now());
+                }
             }
         }
         if self.svc_checked.elapsed() > Duration::from_secs(3) {
@@ -238,6 +246,14 @@ impl App {
             p.text(card.left_top() + vec2(66.0, 14.0), Align2::LEFT_TOP, short, theme::display(16.0), TEXT);
             let sub = format!("{} · {}", if s.via_receiver { "LIGHTSPEED" } else { "USB" }, if s.online { "EN LÍNEA" } else { "DORMIDO" });
             p.text(card.left_top() + vec2(66.0, 36.0), Align2::LEFT_TOP, sub, theme::mono(10.0), if s.online { GREEN } else { MUTED });
+            if let Some(age) = self.arrived.get(&s.key).map(|t| t.elapsed().as_secs_f32()).filter(|a| *a < 30.0) {
+                // Freshly connected: pulsing "NUEVO" tag for 30 s.
+                let pulse = 0.55 + 0.45 * (age * 4.0).sin().abs();
+                let tag = egui::Rect::from_min_size(card.left_bottom() + vec2(66.0, -18.0), vec2(46.0, 14.0));
+                p.rect_filled(tag, 2.0, alpha(MAGENTA, 0.25 * pulse));
+                p.rect_stroke(tag, 2.0, Stroke::new(1.0, alpha(MAGENTA, pulse)), egui::StrokeKind::Inside);
+                p.text(tag.center(), Align2::CENTER_CENTER, "NUEVO", theme::mono(9.0), TEXT);
+            }
             if let Some(b) = &s.status.battery {
                 let txt = format!("{}%{}", b.percent, if b.charging { " ⚡" } else { "" });
                 p.text(card.right_top() + vec2(-12.0, 14.0), Align2::RIGHT_TOP, txt, theme::mono(11.0), GREEN);

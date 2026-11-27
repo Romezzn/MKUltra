@@ -32,7 +32,18 @@ struct Tracked {
 
 struct Iface {
     info: InterfaceInfo,
+    /// Kept open even with no device yet, to hear receiver link notices.
+    transport: Arc<mk_core::transport::Transport>,
     devices: Vec<Tracked>,
+}
+
+fn track(dev: LogiDevice) -> Option<Tracked> {
+    if !discovery::is_managed(&dev) {
+        log::info!("  ignored {} ({:?}): not a mouse or keyboard", dev.name, dev.kind);
+        return None;
+    }
+    log::info!("  {} [{}]", dev.name, dev.key());
+    Some(Tracked { dev, online: true, applied: None, last_ping: Instant::now() })
 }
 
 pub fn run(stop: Arc<AtomicBool>) {
@@ -47,6 +58,11 @@ pub fn run(stop: Arc<AtomicBool>) {
     let mut config = Config::load();
     let mut config_stamp = stamp();
     let mut ifaces: HashMap<String, Iface> = HashMap::new();
+    let (hp_tx, hp_rx) = std::sync::mpsc::channel();
+    let _watcher = mk_core::hotplug::watch(hp_tx);
+    if _watcher.is_none() {
+        log::warn!("hot-plug notifications unavailable; relying on periodic scans");
+    }
 
     while !stop.load(Ordering::SeqCst) {
         // 1. Config changes
@@ -62,33 +78,44 @@ pub fn run(stop: Arc<AtomicBool>) {
             log::warn!("refresh failed: {e}");
         }
         let present = discovery::list_interfaces(&api);
+        let present_keys: Vec<String> = present.iter().map(discovery::interface_key).collect();
         ifaces.retain(|key, iface| {
-            let still = present.iter().any(|p| p.id() == *key && p.long_path == iface.info.long_path);
-            let alive = iface.devices.first().map(|t| t.dev.transport.is_alive()).unwrap_or(true);
+            let still = present_keys.contains(key);
+            let alive = iface.transport.is_alive();
             if !still || !alive {
                 log::info!("interface {key} gone");
             }
             still && alive
         });
         for info in present {
-            if ifaces.contains_key(&info.id()) {
+            let key = discovery::interface_key(&info);
+            if ifaces.contains_key(&key) {
                 continue;
             }
-            let devices = discovery::connect_interface(&api, &info, swid::SERVICE);
-            log::info!("interface {} -> {} device(s)", info.id(), devices.len());
-            let tracked = devices
-                .into_iter()
-                .map(|dev| {
-                    log::info!("  {} [{}]", dev.name, dev.key());
-                    Tracked { dev, online: true, applied: None, last_ping: Instant::now() }
-                })
-                .collect();
-            ifaces.insert(info.id(), Iface { info, devices: tracked });
+            let Some(transport) = discovery::open_interface(&api, &info, swid::SERVICE) else { continue };
+            let found = discovery::probe_interface(&transport, &info);
+            log::info!("interface {} -> {} device(s)", info.id(), found.len());
+            let devices = found.into_iter().filter_map(track).collect();
+            ifaces.insert(key, Iface { info, transport, devices });
         }
 
         // 3. Link state + enforcement
         for iface in ifaces.values_mut() {
-            let notes = iface.devices.first().map(|t| t.dev.transport.take_notifications()).unwrap_or_default();
+            let notes = iface.transport.take_notifications();
+            // A wireless device that was off when we scanned has just come up.
+            if iface.info.is_receiver() {
+                for n in &notes {
+                    if let Some((idx, true)) = discovery::link_notice(n) {
+                        if !iface.devices.iter().any(|t| t.dev.index == idx) {
+                            std::thread::sleep(Duration::from_millis(300));
+                            if let Some(t) = discovery::connect_index(&iface.transport, &iface.info, idx).and_then(track) {
+                                log::info!("{} connected", t.dev.name);
+                                iface.devices.push(t);
+                            }
+                        }
+                    }
+                }
+            }
             for t in iface.devices.iter_mut() {
                 for n in &notes {
                     // HID++ 1.0 device connection notification: [0x10|0x11, idx, 0x41, flags, ...]
@@ -132,7 +159,11 @@ pub fn run(stop: Arc<AtomicBool>) {
             }
         }
 
-        std::thread::sleep(TICK);
+        // Sleep until the next tick, or wake early when a HID device is plugged in.
+        if hp_rx.recv_timeout(TICK).is_ok() {
+            std::thread::sleep(Duration::from_millis(400)); // let the burst of collections settle
+            while hp_rx.try_recv().is_ok() {}
+        }
     }
     log::info!("MKUltra enforcer stopped");
 }
