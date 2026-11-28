@@ -109,6 +109,19 @@ pub fn claim_instance() -> Option<Instance> {
     Some(Instance(h))
 }
 
+/// Whether a GUI instance (this one or another) holds the single-instance mutex.
+pub fn gui_running() -> bool {
+    use windows_sys::Win32::System::Threading::OpenMutexW;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    let name = wide(INSTANCE_MUTEX);
+    let h = unsafe { OpenMutexW(SYNCHRONIZE, 0, name.as_ptr()) };
+    if h.is_null() {
+        return false;
+    }
+    unsafe { windows_sys::Win32::Foundation::CloseHandle(h) };
+    true
+}
+
 /// Set a named event of a running GUI; false if none is running.
 pub fn signal(event: &str) -> bool {
     let name = wide(event);

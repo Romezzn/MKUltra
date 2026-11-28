@@ -20,7 +20,10 @@ use crate::service::SERVICE_NAME;
 use crate::window::wide;
 
 const UNINSTALL_KEY: &str = r"HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\MKUltra";
-const SHORTCUT: &str = "MK ULTRA.lnk";
+/// Plain name, so searching "mkultra" in the Start menu finds it.
+const SHORTCUT: &str = "MKUltra.lnk";
+/// Names used by earlier versions, removed on install/uninstall.
+const OLD_SHORTCUTS: [&str; 1] = ["MK ULTRA.lnk"];
 const NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn install_dir() -> PathBuf {
@@ -108,6 +111,18 @@ fn create_shortcut(folder_expr: &str, target: &Path, icon: &Path) -> Result<(), 
         Ok(())
     } else {
         Err("no se pudo crear el acceso directo".into())
+    }
+}
+
+fn remove_desktop_shortcuts(names: &[&str]) {
+    for name in names {
+        let _ = hidden(std::process::Command::new("powershell").args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            &format!("Remove-Item -LiteralPath (Join-Path ({}) {}) -ErrorAction SilentlyContinue", desktop_shortcut_expr(), ps_quote(name)),
+        ]))
+        .status();
     }
 }
 
@@ -201,6 +216,7 @@ pub fn install(opts: Options) -> Result<PathBuf, String> {
 
     let target = install_dir().join("mkultra.exe");
     let icon = install_dir().join("mkultra.ico");
+    remove_desktop_shortcuts(&OLD_SHORTCUTS);
     if opts.desktop {
         let _ = create_shortcut(desktop_shortcut_expr(), &target, &icon);
     }
@@ -216,6 +232,42 @@ pub fn install(opts: Options) -> Result<PathBuf, String> {
         let _ = std::process::Command::new(&target).arg("--agent").creation_flags(0x0000_0008).spawn();
     }
     Ok(target)
+}
+
+/// `mkultra.exe --install [--no-service] [--no-autostart] [--desktop]`:
+/// install without the window (one UAC prompt), then open the installed copy.
+pub fn install_cli(args: &[String]) -> i32 {
+    let has = |f: &str| args.iter().any(|a| a == f);
+    let opts = Options {
+        service: !has("--no-service"),
+        autostart: !has("--no-autostart"),
+        start_hidden: crate::settings::GuiSettings::load().start_hidden,
+        desktop: has("--desktop"),
+    };
+    if crate::window::gui_running() {
+        crate::window::signal(crate::window::QUIT_EVENT);
+        for _ in 0..50 {
+            if !crate::window::gui_running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    match install(opts) {
+        Ok(exe) => {
+            if !has("--no-launch") {
+                let _ = std::process::Command::new(&exe).spawn();
+            }
+            0
+        }
+        Err(e) => {
+            message(&format!("No se pudo instalar MK//ULTRA:
+
+{e}"), MB_ICONWARNING);
+            1
+        }
+    }
 }
 
 /// `--install-elevated <service|noservice> <report>`: the admin half.
@@ -266,7 +318,7 @@ fn install_files(want_service: bool) -> Result<(), String> {
     let size_kb: u64 = std::fs::read_dir(&dir).map(|it| it.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum::<u64>() / 1024).unwrap_or(0);
     let uninstall = format!("\"{}\" --uninstall", target.display());
     let values: [(&str, &str, String); 8] = [
-        ("DisplayName", "REG_SZ", "MK//ULTRA".into()),
+        ("DisplayName", "REG_SZ", "MKUltra (MK//ULTRA)".into()),
         ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION").into()),
         ("Publisher", "REG_SZ", "MKUltra contributors".into()),
         ("InstallLocation", "REG_SZ", dir.display().to_string()),
@@ -281,6 +333,9 @@ fn install_files(want_service: bool) -> Result<(), String> {
     reg(&["add", UNINSTALL_KEY, "/v", "NoModify", "/t", "REG_DWORD", "/d", "1", "/f"]);
     reg(&["add", UNINSTALL_KEY, "/v", "NoRepair", "/t", "REG_DWORD", "/d", "1", "/f"]);
 
+    for old in OLD_SHORTCUTS {
+        let _ = std::fs::remove_file(start_menu_common().join(old));
+    }
     create_shortcut(&ps_quote(&start_menu_common().display().to_string()), &target, &icon)?;
     Ok(())
 }
@@ -308,13 +363,8 @@ pub fn uninstall() -> i32 {
     }
     crate::settings::set_autostart(false, false, None);
     crate::agent::set_autostart(false);
-    let _ = hidden(std::process::Command::new("powershell").args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        &format!("Remove-Item -LiteralPath (Join-Path ({}) {}) -ErrorAction SilentlyContinue", desktop_shortcut_expr(), ps_quote(SHORTCUT)),
-    ]))
-    .status();
+    remove_desktop_shortcuts(&[SHORTCUT]);
+    remove_desktop_shortcuts(&OLD_SHORTCUTS);
     std::thread::sleep(Duration::from_millis(800));
 
     let result = if unsafe { IsUserAnAdmin() } != 0 {
@@ -348,7 +398,9 @@ pub fn uninstall_elevated() -> i32 {
         }
     }
     reg(&["delete", UNINSTALL_KEY, "/f"]);
-    let _ = std::fs::remove_file(start_menu_common().join(SHORTCUT));
+    for name in std::iter::once(SHORTCUT).chain(OLD_SHORTCUTS) {
+        let _ = std::fs::remove_file(start_menu_common().join(name));
+    }
 
     // The files: deleted by a detached cmd once this process (and the
     // non-elevated parent, which may be the installed exe) have exited.

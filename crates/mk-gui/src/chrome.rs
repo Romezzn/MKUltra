@@ -245,13 +245,33 @@ impl Chrome {
         let r = p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, "MK", theme::display(14.0), CYAN);
         let r = p.text(pos2(r.right() + 1.0, rect.center().y), Align2::LEFT_CENTER, "//", theme::display(14.0), MAGENTA);
         let r = p.text(pos2(r.right() + 1.0, rect.center().y), Align2::LEFT_CENTER, "ULTRA", theme::display(14.0), TEXT);
-        p.text(
+        let installed = install::running_installed();
+        let tag = p.text(
             pos2(r.right() + 12.0, rect.center().y),
             Align2::LEFT_CENTER,
-            format!("v{}  ·  {}", env!("CARGO_PKG_VERSION"), if install::running_installed() { "INSTALADA" } else { "PORTÁTIL" }),
+            format!("v{}  ·  {}", env!("CARGO_PKG_VERSION"), if installed { "INSTALADA" } else { "PORTÁTIL" }),
             theme::mono(10.0),
             MUTED,
         );
+        // A portable copy always offers to install itself.
+        if !installed {
+            let label = if install::installed_exe().is_some() { "⬇ ACTUALIZAR LA INSTALACIÓN" } else { "⬇ INSTALAR EN EL SISTEMA" };
+            let font = theme::mono(11.0);
+            let w = p.layout_no_wrap(label.to_string(), font.clone(), TEXT).size().x + 20.0;
+            let b = Rect::from_min_size(pos2(tag.right() + 14.0, rect.center().y - 11.0), vec2(w, 22.0));
+            let resp = ui.interact(b, ui.scope_id().with("install-chip"), Sense::click());
+            let pulse = 0.6 + 0.4 * (ctx.input(|i| i.time) as f32 * 2.0).sin().abs();
+            p.rect_filled(b, 3.0, alpha(GREEN, if resp.hovered() { 0.28 } else { 0.12 }));
+            p.rect_stroke(b, 3.0, Stroke::new(1.0, alpha(GREEN, pulse)), egui::StrokeKind::Inside);
+            p.text(b.center(), Align2::CENTER_CENTER, label, font, TEXT);
+            if resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                self.error = None;
+                self.install_prompt = true;
+            }
+        }
 
         // Caption buttons, right to left.
         let w = 46.0;

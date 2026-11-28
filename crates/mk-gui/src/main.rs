@@ -26,6 +26,7 @@ fn main() -> eframe::Result {
             return Ok(());
         }
         Some("--install-elevated") => std::process::exit(install::install_elevated(&args[1..])),
+        Some("--install") => std::process::exit(install::install_cli(&args[1..])),
         Some("--uninstall") => std::process::exit(install::uninstall()),
         Some("--uninstall-elevated") => std::process::exit(install::uninstall_elevated()),
         _ => {}
