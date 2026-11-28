@@ -60,6 +60,8 @@ pub struct App {
     generic: Vec<GenericSnap>,
     generic_status: HashMap<String, Result<serde_json::Value, String>>,
     generic_edits: HashMap<String, mk_core::config::GenericConfig>,
+    /// A stored profile was activated: the device leaves software mode.
+    to_onboard: Option<String>,
 }
 
 impl App {
@@ -91,6 +93,7 @@ impl App {
             generic: Vec::new(),
             generic_status: HashMap::new(),
             generic_edits: HashMap::new(),
+            to_onboard: None,
         }
     }
 
@@ -466,6 +469,12 @@ impl App {
             _ => self.mouse_view(ui, &snap, &mut edit),
         }
 
+        // The worker already switched it to onboard mode; keep the settings
+        // (and what the service will enforce once saved) in line with that.
+        if self.to_onboard.as_deref() == Some(key.as_str()) {
+            self.to_onboard = None;
+            edit.software_control = false;
+        }
         if edit != before {
             let _ = self.worker.tx.send(Command::Apply { key: key.clone(), config: edit.clone() });
         }
@@ -536,7 +545,11 @@ impl App {
         let cmd = match action {
             Some(crate::onboard_ui::Action::Read) => Some(Command::ReadOnboard { key }),
             Some(crate::onboard_ui::Action::Write(profile)) => Some(Command::WriteProfile { key, profile }),
-            Some(crate::onboard_ui::Action::Activate(sector)) => Some(Command::SetCurrentProfile { key, sector }),
+            Some(crate::onboard_ui::Action::RepairDirectory) => Some(Command::RepairDirectory { key }),
+            Some(crate::onboard_ui::Action::Activate(sector)) => {
+                self.to_onboard = Some(key.clone());
+                Some(Command::SetCurrentProfile { key, sector })
+            }
             None => None,
         };
         if let Some(cmd) = cmd {

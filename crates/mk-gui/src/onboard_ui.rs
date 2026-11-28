@@ -22,6 +22,7 @@ pub struct OnboardState {
     pub edits: HashMap<u16, ProfileV1>,
     pub gshift_layer: bool,
     pub confirm_write: bool,
+    pub confirm_repair: bool,
 }
 
 impl OnboardState {
@@ -46,6 +47,7 @@ pub enum Action {
     Read,
     Write(ProfileV1),
     Activate(u16),
+    RepairDirectory,
 }
 
 fn button_names(kind: DeviceKind, name: &str, count: usize) -> Vec<String> {
@@ -88,6 +90,37 @@ pub fn panel(ui: &mut Ui, st: &mut OnboardState, kind: DeviceKind, dev_name: &st
             ui.label(RichText::new("Leyendo memoria interna…").color(MUTED));
             return;
         };
+        if !snap.directory_ok {
+            ui.label(
+                RichText::new(
+                    "⚠ El directorio de perfiles está dañado (no pasa su CRC). Mientras siga así, el dispositivo ignora sus \
+                     perfiles guardados, arranca con el de fábrica y no deja activar ninguno.",
+                )
+                .font(theme::body(13.0))
+                .color(AMBER),
+            );
+            ui.horizontal(|ui| {
+                if !st.confirm_repair {
+                    if widgets::button(ui, "REPARAR DIRECTORIO…", AMBER, snap.writable).clicked() {
+                        st.confirm_repair = true;
+                    }
+                } else {
+                    ui.label(
+                        RichText::new("Se guarda una copia y se reescribe solo el directorio, con las mismas entradas.")
+                            .font(theme::body(12.0))
+                            .color(MUTED),
+                    );
+                    if widgets::button(ui, "CONFIRMAR", AMBER, true).clicked() {
+                        st.confirm_repair = false;
+                        action = Some(Action::RepairDirectory);
+                    }
+                    if widgets::button(ui, "CANCELAR", MUTED, true).clicked() {
+                        st.confirm_repair = false;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+        }
         if snap.profiles.is_empty() {
             ui.label(RichText::new(format!("Formato de perfil {} no soportado todavía (solo lectura de bajo nivel).", snap.info.format)).color(MUTED));
             return;
@@ -111,8 +144,12 @@ pub fn panel(ui: &mut Ui, st: &mut OnboardState, kind: DeviceKind, dev_name: &st
             if widgets::chip(ui, "↻ RELEER", false, CYAN) {
                 action = Some(Action::Read);
             }
-            if sel != snap.current && widgets::chip(ui, "▶ ACTIVAR", false, GREEN) {
+            let enabled = snap.profiles.iter().any(|p| p.sector == sel && p.enabled);
+            if sel != snap.current && enabled && widgets::chip(ui, "▶ ACTIVAR", false, GREEN) {
                 action = Some(Action::Activate(sel));
+            }
+            if !enabled {
+                ui.label(RichText::new("Perfil deshabilitado: el dispositivo no puede usarlo").font(theme::mono(11.0)).color(MUTED));
             }
         });
         st.selected = Some(sel);

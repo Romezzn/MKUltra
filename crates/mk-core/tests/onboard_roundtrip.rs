@@ -35,3 +35,29 @@ fn edit_touches_only_that_record_and_crc() {
         }
     }
 }
+
+/// The G502's real damaged directory (CRC 0000, zeros from 0x90): rebuilt
+/// with the same entries and a valid CRC.
+#[test]
+fn damaged_directory_is_rebuilt_with_same_entries() {
+    use mk_core::onboard::{apply_crc, crc16, parse_directory, rebuild_directory};
+    let mut old = vec![0xffu8; 255];
+    let head = [0x00, 0x01, 0x01, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00];
+    old[..head.len()].copy_from_slice(&head);
+    for b in &mut old[0x90..] {
+        *b = 0;
+    }
+    let stored = u16::from_be_bytes([old[253], old[254]]);
+    assert_ne!(crc16(&old), stored, "fixture must fail its CRC");
+
+    let new = rebuild_directory(&old, 5).expect("rebuilt");
+    assert_eq!(new.len(), 255);
+    assert_eq!(&new[..20], &old[..20], "entries kept byte for byte");
+    assert!(new[20..253].iter().all(|b| *b == 0xff));
+    let mut check = new.clone();
+    apply_crc(&mut check);
+    assert_eq!(check, new, "CRC valid");
+    assert_eq!(parse_directory(&new), parse_directory(&old));
+    // Nothing plausible to keep: refuse.
+    assert!(rebuild_directory(&vec![0xffu8; 255], 5).is_none());
+}

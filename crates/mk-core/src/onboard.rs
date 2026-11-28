@@ -38,7 +38,7 @@ pub struct OnboardInfo {
     pub sector_size: u16,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DirEntry {
     pub sector: u16,
     pub enabled: bool,
@@ -226,6 +226,10 @@ impl LedRecord {
     }
 }
 
+fn yes() -> bool {
+    true
+}
+
 pub fn crc16(bytes: &[u8]) -> u16 {
     let mut crc: u16 = 0xffff;
     for &byte in &bytes[..bytes.len() - 2] {
@@ -246,6 +250,20 @@ pub fn apply_crc(bytes: &mut [u8]) {
     let n = bytes.len();
     bytes[n - 2] = crc[0];
     bytes[n - 1] = crc[1];
+}
+
+/// A valid directory with the same entries as `old` (byte for byte), the
+/// rest erased to 0xff and a fresh CRC. `None` if `old` has no plausible entries.
+pub fn rebuild_directory(old: &[u8], profile_count: usize) -> Option<Vec<u8>> {
+    let entries = parse_directory(old);
+    if entries.is_empty() || entries.len() > profile_count.max(1) + 1 || old.len() < 4 * entries.len() + 2 {
+        return None;
+    }
+    let mut new = vec![0xffu8; old.len()];
+    let n = entries.len() * 4;
+    new[..n].copy_from_slice(&old[..n]);
+    apply_crc(&mut new);
+    (parse_directory(&new) == entries).then_some(new)
 }
 
 pub fn parse_directory(bytes: &[u8]) -> Vec<DirEntry> {
@@ -364,6 +382,13 @@ impl ProfileV1 {
 pub struct OnboardSnapshot {
     pub info: OnboardInfo,
     pub directory: Vec<DirEntry>,
+    /// Sector 0 exactly as read (kept in backups).
+    #[serde(default)]
+    pub directory_raw: Vec<u8>,
+    /// The directory passes its CRC. When it does not, the firmware ignores
+    /// every stored profile and runs its built-in (ROM) one.
+    #[serde(default = "yes")]
+    pub directory_ok: bool,
     pub current: u16,
     pub writable: bool,
     pub profiles: Vec<ProfileV1>,
@@ -437,7 +462,9 @@ impl LogiDevice {
     pub fn read_onboard(&self) -> Result<OnboardSnapshot> {
         let info = self.onboard_info()?;
         let size = if (16..=1024).contains(&info.sector_size) { info.sector_size as usize } else { 255 };
-        let directory = parse_directory(&self.read_sector(0, size)?);
+        let directory_raw = self.read_sector(0, size)?;
+        let directory = parse_directory(&directory_raw);
+        let directory_ok = directory_raw.len() > 2 && crc16(&directory_raw) == stored_crc(&directory_raw);
         let current = self.current_profile().unwrap_or(0);
         let v1 = (1..=5).contains(&info.format);
         let mut profiles = Vec::new();
@@ -448,7 +475,30 @@ impl LogiDevice {
             }
         }
         let writable = v1 && WRITABLE_V1.contains(&info.format) && (size == 255 || size == 256);
-        Ok(OnboardSnapshot { info, directory, current, writable, profiles })
+        Ok(OnboardSnapshot { info, directory, directory_raw, directory_ok, current, writable, profiles })
+    }
+
+    /// WRITES FLASH. Rebuild a directory (sector 0) that fails its CRC: the
+    /// same profile entries, byte for byte, the rest erased (0xff) as on a
+    /// factory directory, and a fresh CRC. Read back and compared; on any
+    /// mismatch the original sector is written back. Returns the original.
+    pub fn repair_directory(&self) -> Result<Vec<u8>> {
+        let info = self.onboard_info()?;
+        let size = info.sector_size as usize;
+        if !(size == 255 || size == 256) || !(1..=5).contains(&info.format) {
+            return Err(HidppError::Other(format!("formato {} / sector {size}: reparación no soportada", info.format)));
+        }
+        let old = self.read_sector(0, size)?;
+        if crc16(&old) == stored_crc(&old) {
+            return Err(HidppError::Other("el directorio ya es válido".into()));
+        }
+        let new = rebuild_directory(&old, info.profile_count as usize)
+            .ok_or_else(|| HidppError::Other("el directorio no tiene entradas reconocibles; no lo toco".into()))?;
+        if let Err(e) = self.write_sector(0, &new) {
+            let _ = self.write_sector(0, &old);
+            return Err(e);
+        }
+        Ok(old)
     }
 
     /// WRITES FLASH. Persist one edited v1 profile. Refuses if the sector on

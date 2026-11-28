@@ -75,6 +75,8 @@ pub enum Command {
     /// WRITES FLASH (after a timestamped backup of the whole onboard memory).
     WriteProfile { key: String, profile: ProfileV1 },
     SetCurrentProfile { key: String, sector: u16 },
+    /// WRITES FLASH: rebuild a directory that fails its CRC (after a backup).
+    RepairDirectory { key: String },
 }
 
 pub enum Event {
@@ -492,8 +494,35 @@ fn handle(
             }
             send(Event::Onboard { key, result: l.dev.read_onboard().map_err(|e| e.to_string()) });
         }
+        Command::RepairDirectory { key } => {
+            let _busy = BusyGuard::new();
+            let Some(l) = devices.get(&key) else { return };
+            match l.dev.read_onboard() {
+                Ok(snap) => backup(&l.dev, &snap, "antes-de-reparar-directorio", true),
+                Err(e) => {
+                    send(Event::Log { ok: false, text: format!("No se pudo hacer copia de seguridad, no escribo: {e}") });
+                    return;
+                }
+            }
+            match l.dev.repair_directory() {
+                Ok(_) => send(Event::Log { ok: true, text: format!("{}: directorio de perfiles reparado", l.dev.name) }),
+                Err(e) => send(Event::Log { ok: false, text: format!("{}: no se reparó el directorio: {e}", l.dev.name) }),
+            }
+            send(Event::Onboard { key, result: l.dev.read_onboard().map_err(|e| e.to_string()) });
+        }
         Command::SetCurrentProfile { key, sector } => {
             let Some(l) = devices.get(&key) else { return };
+            // Running a stored profile is an onboard-mode operation: these
+            // devices reject it while in software (host) mode.
+            if l.dev.read_onboard_mode().ok() != Some(mk_core::hidpp::OnboardMode::Onboard) {
+                match l.dev.set_onboard_mode(mk_core::hidpp::OnboardMode::Onboard) {
+                    Ok(()) => send(Event::Log { ok: true, text: format!("{}: modo memoria interna", l.dev.name) }),
+                    Err(e) => {
+                        send(Event::Log { ok: false, text: format!("{}: no se pudo pasar a memoria interna: {e}", l.dev.name) });
+                        return;
+                    }
+                }
+            }
             match l.dev.set_current_profile(sector) {
                 Ok(()) => send(Event::Log { ok: true, text: format!("{}: perfil {sector} activo", l.dev.name) }),
                 Err(e) => send(Event::Log { ok: false, text: format!("{}: {e}", l.dev.name) }),
