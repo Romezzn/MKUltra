@@ -1008,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "mk-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hidapi",
  "log",
@@ -1021,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "mk-gui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "eframe",
  "egui",
@@ -1037,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "mk-service"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "log",
