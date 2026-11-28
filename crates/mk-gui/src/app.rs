@@ -15,7 +15,18 @@ use crate::keyboard::{self, Tool};
 use crate::service::{self, SvcState};
 use crate::theme::{self, alpha, AMBER, CYAN, GREEN, MAGENTA, MUTED, RED, TEXT};
 use crate::widgets;
-use crate::worker::{self, Command, Event, Snapshot, Worker};
+use crate::worker::{self, Command, Event, GenericSnap, Snapshot, Worker};
+
+#[path = "generic_ui.rs"]
+mod generic_ui;
+
+/// `[1600, true]` -> `1600, true`.
+pub(crate) fn args_text(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Array(a) => a.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", "),
+        other => other.to_string(),
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KbMode {
@@ -44,11 +55,17 @@ pub struct App {
     /// Devices that appeared after startup, for the "NUEVO" tag.
     arrived: HashMap<String, Instant>,
     macro_ui: crate::macro_ui::MacroUi,
+    chrome: crate::chrome::Chrome,
+    /// Mice/keyboards of any brand (OpenMouse drivers).
+    generic: Vec<GenericSnap>,
+    generic_status: HashMap<String, Result<serde_json::Value, String>>,
+    generic_edits: HashMap<String, mk_core::config::GenericConfig>,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, instance: Option<crate::window::Instance>, start_hidden: bool) -> Self {
         theme::install(&cc.egui_ctx);
+        let chrome = crate::chrome::Chrome::new(cc, instance, start_hidden);
         let worker = worker::spawn(cc.egui_ctx.clone());
         Self {
             worker,
@@ -70,6 +87,10 @@ impl App {
             onboard: HashMap::new(),
             arrived: HashMap::new(),
             macro_ui: Default::default(),
+            chrome,
+            generic: Vec::new(),
+            generic_status: HashMap::new(),
+            generic_edits: HashMap::new(),
         }
     }
 
@@ -86,8 +107,9 @@ impl App {
                         let edit = self.edits.entry(s.key.clone()).or_insert_with(|| initial_config(&self.config, s)).clone();
                         let _ = self.worker.tx.send(Command::Baseline { key: s.key.clone(), config: edit });
                     }
-                    if self.selected.as_ref().is_none_or(|k| !list.iter().any(|s| &s.key == k)) {
-                        self.selected = list.first().map(|s| s.key.clone());
+                    let generic = &self.generic;
+                    if self.selected.as_ref().is_none_or(|k| !list.iter().any(|s| &s.key == k) && !generic.iter().any(|g| &g.key == k)) {
+                        self.selected = list.first().map(|s| s.key.clone()).or_else(|| generic.first().map(|g| g.key.clone()));
                     }
                     self.devices = list;
                 }
@@ -99,6 +121,17 @@ impl App {
                 }
                 Event::Log { ok, text } => self.push_log(ok, text),
                 Event::Onboard { key, result } => self.onboard.entry(key).or_default().set_snapshot(result),
+                Event::Generic(list) => {
+                    let devices = &self.devices;
+                    if self.selected.as_ref().is_none_or(|k| !devices.iter().any(|s| &s.key == k) && !list.iter().any(|g| &g.key == k)) {
+                        self.selected = devices.first().map(|s| s.key.clone()).or_else(|| list.first().map(|g| g.key.clone()));
+                    }
+                    self.generic_status.retain(|k, _| list.iter().any(|g| &g.key == k));
+                    self.generic = list;
+                }
+                Event::GenericStatus { key, result } => {
+                    self.generic_status.insert(key, result);
+                }
                 Event::Arrived { key } => {
                     // Bring the new device into view.
                     self.selected = Some(key.clone());
@@ -160,6 +193,9 @@ impl eframe::App for App {
         self.debug_capture(&ctx);
         ctx.request_repaint_after(Duration::from_millis(50));
         widgets::backdrop(ui, ui.max_rect());
+        self.chrome.begin_frame(&ctx);
+
+        egui::Panel::top("titlebar").exact_size(crate::chrome::TITLE_H).frame(egui::Frame::NONE).show(ui, |ui| self.chrome.title_bar(ui));
 
         egui::Panel::left("sidebar").exact_size(300.0).frame(egui::Frame::NONE).show(ui, |ui| self.sidebar(ui));
         egui::Panel::bottom("footer").exact_size(30.0).frame(egui::Frame::NONE).show(ui, |ui| self.footer(ui));
@@ -173,6 +209,10 @@ impl eframe::App for App {
                 egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 24, top: 0, bottom: 24 }).show(ui, |ui| self.main(ui));
             });
         });
+        self.chrome.end_frame(&ctx);
+        for (ok, text) in std::mem::take(&mut self.chrome.log) {
+            self.push_log(ok, text);
+        }
     }
 }
 
@@ -186,10 +226,12 @@ impl App {
         }
         if let Ok(want) = std::env::var("MKULTRA_SELECT") {
             let kind = if want == "keyboard" { DeviceKind::Keyboard } else { DeviceKind::Mouse };
-            if let Some(s) = self.devices.iter().find(|s| s.kind == kind) {
+            if let Some(g) = want.strip_prefix("generic").and_then(|f| self.generic.iter().find(|g| g.configurable() && g.key.contains(f.trim_start_matches(':')))) {
+                self.selected = Some(g.key.clone());
+            } else if let Some(s) = self.devices.iter().find(|s| s.kind == kind) {
                 self.selected = Some(s.key.clone());
             }
-            if self.booted.elapsed() < Duration::from_secs(6) {
+            if self.booted.elapsed() < Duration::from_secs(if std::env::var("MKULTRA_SELECT").is_ok_and(|v| v.starts_with("generic")) { 12 } else { 6 }) {
                 return;
             }
         }
@@ -217,7 +259,7 @@ impl App {
         let r = widgets::glow_text(p, top, Align2::LEFT_TOP, "MK", theme::display(34.0), alpha(CYAN, flicker));
         widgets::glow_text(p, pos2(r.right() + 4.0, top.y), Align2::LEFT_TOP, "//", theme::display(34.0), MAGENTA);
         widgets::glow_text(p, pos2(r.right() + 34.0, top.y), Align2::LEFT_TOP, "ULTRA", theme::display(34.0), TEXT);
-        p.text(top + vec2(2.0, 44.0), Align2::LEFT_TOP, "DEVICE CONTROL SYSTEM · HID++", theme::mono(10.0), MUTED);
+        p.text(top + vec2(2.0, 44.0), Align2::LEFT_TOP, "DEVICE CONTROL SYSTEM · UNIVERSAL", theme::mono(10.0), MUTED);
 
         ui.add_space(96.0);
         ui.horizontal(|ui| {
@@ -269,10 +311,52 @@ impl App {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
         }
-        if devices.is_empty() {
+        let generic = self.generic.clone();
+        for g in &generic {
+            let selected = self.selected.as_deref() == Some(&g.key);
+            let (r, resp) = ui.allocate_exact_size(vec2(rect.width(), 74.0), Sense::click());
+            let card = r.shrink2(vec2(16.0, 4.0));
+            let p = ui.painter();
+            let accent = if !g.configurable() { MUTED } else if g.kind == DeviceKind::Keyboard { MAGENTA } else { CYAN };
+            let pts = widgets::chamfer(card, 10.0);
+            if selected {
+                p.add(egui::Shape::convex_polygon(pts.clone(), alpha(accent, 0.12), Stroke::NONE));
+                widgets::glow_outline(p, &pts, accent, 0.8);
+            } else {
+                p.add(egui::Shape::convex_polygon(pts.clone(), if resp.hovered() { alpha(accent, 0.06) } else { alpha(theme::PANEL, 0.5) }, Stroke::new(1.0, alpha(accent, 0.18))));
+            }
+            let icon = egui::Rect::from_min_size(card.left_top() + vec2(12.0, 14.0), vec2(44.0, 44.0));
+            widgets::device_icon(p, icon, g.kind == DeviceKind::Keyboard, accent);
+            let status_name = self.generic_status.get(&g.key).and_then(|r| r.as_ref().ok()).and_then(|v| v["name"].as_str().map(String::from));
+            let name = status_name.unwrap_or_else(|| g.name.clone());
+            p.text(card.left_top() + vec2(66.0, 14.0), Align2::LEFT_TOP, short_name(&name), theme::display(16.0), TEXT);
+            let sub = match &g.brand {
+                Some(b) => format!("{} · OPENMOUSE", b.to_uppercase()),
+                None => "SIN DRIVER · SOLO DETECTADO".to_string(),
+            };
+            p.text(card.left_top() + vec2(66.0, 36.0), Align2::LEFT_TOP, sub, theme::mono(10.0), if g.configurable() { GREEN } else { MUTED });
+            if let Some(age) = self.arrived.get(&g.key).map(|t| t.elapsed().as_secs_f32()).filter(|a| *a < 30.0) {
+                let pulse = 0.55 + 0.45 * (age * 4.0).sin().abs();
+                let tag = egui::Rect::from_min_size(card.left_bottom() + vec2(66.0, -18.0), vec2(46.0, 14.0));
+                p.rect_filled(tag, 2.0, alpha(MAGENTA, 0.25 * pulse));
+                p.rect_stroke(tag, 2.0, Stroke::new(1.0, alpha(MAGENTA, pulse)), egui::StrokeKind::Inside);
+                p.text(tag.center(), Align2::CENTER_CENTER, "NUEVO", theme::mono(9.0), TEXT);
+            }
+            let dirty = self.generic_edits.get(&g.key).is_some_and(|e| self.config.generic.get(&g.key) != Some(e));
+            if dirty {
+                p.circle_filled(card.right_bottom() + vec2(-14.0, -14.0), 3.5, AMBER);
+            }
+            if resp.clicked() {
+                self.selected = Some(g.key.clone());
+            }
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
+        if devices.is_empty() && generic.is_empty() {
             ui.horizontal(|ui| {
                 ui.add_space(24.0);
-                ui.label(RichText::new("Buscando dispositivos HID++…").color(MUTED));
+                ui.label(RichText::new("Buscando ratones y teclados…").color(MUTED));
             });
         }
         ui.horizontal(|ui| {
@@ -306,6 +390,9 @@ impl App {
                 ui.label(RichText::new(state.label()).font(theme::mono(13.0)).color(color));
             });
             ui.label(RichText::new("Aplica tu perfil antes de iniciar sesión y al reconectar.").font(theme::body(12.0)).color(MUTED));
+            if widgets::chip(ui, "¿QUÉ HACE?", false, CYAN) {
+                self.chrome.open_service_info();
+            }
             ui.horizontal(|ui| {
                 let busy = self.svc_busy;
                 let exe_ok = service::service_exe().is_some();
@@ -360,10 +447,14 @@ impl App {
             ui.add_space(120.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("SIN DISPOSITIVOS").font(theme::display(28.0)).color(MUTED));
-                ui.label(RichText::new("Conecta un dispositivo Logitech HID++ o cierra G HUB si lo tienes abierto.").color(MUTED));
+                ui.label(RichText::new("Conecta un ratón o un teclado. Si usas el software de su marca (G HUB, Synapse…), ciérralo.").color(MUTED));
             });
             return;
         };
+        if let Some(g) = self.generic.iter().find(|g| g.key == key).cloned() {
+            self.generic_view(ui, &g);
+            return;
+        }
         let Some(snap) = self.devices.iter().find(|s| s.key == key).cloned() else { return };
         let Some(mut edit) = self.edits.get(&key).cloned() else { return };
         let before = edit.clone();
@@ -403,6 +494,13 @@ impl App {
                     .font(theme::mono(11.0))
                     .color(MUTED),
                 );
+                if !self.config.devices.contains_key(&s.key) {
+                    ui.label(
+                        RichText::new("▲ SIN GUARDAR: el servicio no aplicará nada a este dispositivo hasta que pulses GUARDAR Y FORZAR")
+                            .font(theme::mono(11.0))
+                            .color(AMBER),
+                    );
+                }
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let dirty = self.config.devices.get(&s.key) != Some(edit);

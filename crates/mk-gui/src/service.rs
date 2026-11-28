@@ -50,6 +50,28 @@ pub fn query() -> SvcState {
     }
 }
 
+/// The executable the installed service runs.
+pub fn installed_exe() -> Option<PathBuf> {
+    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
+    let service = manager.open_service(SERVICE_NAME, ServiceAccess::QUERY_CONFIG).ok()?;
+    Some(service.query_config().ok()?.executable_path)
+}
+
+/// The installed service is not the one that ships with this app: its file is
+/// missing or its contents differ from `mkultra-service.exe` next to the app.
+pub fn needs_update() -> bool {
+    let (Some(bundled), Some(installed)) = (service_exe(), installed_exe()) else { return false };
+    let norm = |p: &PathBuf| p.to_string_lossy().trim_matches('"').to_lowercase();
+    if norm(&bundled) == norm(&installed) {
+        return false;
+    }
+    match (std::fs::read(&bundled), std::fs::read(PathBuf::from(installed.to_string_lossy().trim_matches('"')))) {
+        (Ok(a), Ok(b)) => a != b,
+        (Ok(_), Err(_)) => true,
+        _ => false,
+    }
+}
+
 pub fn service_exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let candidate = exe.parent()?.join("mkultra-service.exe");
@@ -92,5 +114,15 @@ impl HiddenWindow for std::process::Command {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         self.creation_flags(CREATE_NO_WINDOW)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Read-only check against this machine's real service.
+    #[test]
+    #[ignore]
+    fn report_update_state() {
+        println!("installed={:?} bundled={:?} needs_update={}", super::installed_exe(), super::service_exe(), super::needs_update());
     }
 }

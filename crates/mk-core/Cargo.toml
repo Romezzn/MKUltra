@@ -10,5 +10,6 @@ thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log.workspace = true
-windows-sys = { version = "0.61", features = ["Win32_Devices_DeviceAndDriverInstallation"] }
+windows-sys = { version = "0.61", features = ["Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_HumanInterfaceDevice", "Win32_Storage_FileSystem", "Win32_Security"] }
+rquickjs = "0.15"
 hidapi = { version = "2", default-features = false, features = ["windows-native"] }

@@ -7,6 +7,7 @@
 //! Usage:
 //!   mkultra-service install     register + start the service (admin)
 //!   mkultra-service uninstall   stop + remove the service (admin)
+//!   mkultra-service update      stop the service and re-register it with this binary (admin)
 //!   mkultra-service start|stop
 //!   mkultra-service run         run the enforcement loop in this console
 //!   (no arguments)              entry point used by the Service Control Manager
@@ -20,6 +21,7 @@ fn main() {
     let result = match arg.as_str() {
         "install" => svc::install(),
         "uninstall" => svc::uninstall(),
+        "update" => svc::update(),
         "start" => svc::start(),
         "stop" => svc::stop(),
         "run" => {

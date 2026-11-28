@@ -2,7 +2,7 @@
 
 # MK//ULTRA
 
-**Control nativo para ratones y teclados Logitech HID++ en Windows, sin G HUB.**
+**Control nativo para ratones y teclados en Windows, sin el software de cada marca.**
 Rust puro · interfaz futurista · servicio que aplica tu configuración antes de iniciar sesión.
 
 ![MK//ULTRA — vista del G502 LIGHTSPEED](docs/screenshots/01-raton.png)
@@ -13,8 +13,19 @@ Rust puro · interfaz futurista · servicio que aplica tu configuración antes d
 
 ## ¿Qué es?
 
-MK//ULTRA habla directamente el protocolo **HID++ 2.0** de Logitech para configurar
-el ratón y el teclado sin instalar G HUB ni ningún driver. Consta de tres piezas:
+MK//ULTRA configura ratones y teclados sin instalar G HUB, Synapse ni ningún
+driver de fabricante:
+
+- **Cualquier marca**: lleva dentro los drivers del
+  [OpenMouse Project](https://github.com/OpenMouse-Project) (55 marcas de ratón y
+  12 de teclado: Razer, SteelSeries, Corsair, HyperX, Glorious, Pulsar, Lamzu,
+  Endgame Gear, Keychron, Wooting, Redragon…), ejecutados en un motor JavaScript
+  integrado. DPI, sondeo, LOD, corrección de ángulo, Motion Sync, antirrebote…
+  según lo que soporte cada modelo.
+- **Logitech HID++ 2.0**: implementación nativa en Rust, más completa
+  (memoria interna, teclas G, macros, RGB por tecla).
+
+Consta de tres piezas:
 
 | Pieza | Ejecutable | Para qué sirve |
 |---|---|---|
@@ -23,14 +34,19 @@ el ratón y el teclado sin instalar G HUB ni ningún driver. Consta de tres piez
 | **Agente** | `mkultra.exe --agent` | Corre en tu sesión: ejecuta las **macros** de las teclas G, los bancos M1–M3 y la grabación con MR |
 
 **Detección automática**: al enchufar un dispositivo o encender uno inalámbrico,
-MK//ULTRA lo detecta al momento (avisos de conexión de Windows y del receptor
-LIGHTSPEED). Si es un **ratón o un teclado** aparece en la app con la etiqueta
-*NUEVO* y el servicio le aplica su configuración guardada; cualquier otro
-dispositivo se ignora.
+MK//ULTRA lo detecta al momento. **Todo ratón o teclado** aparece en la app con
+la etiqueta *NUEVO*, sea de la marca que sea; cualquier otro dispositivo se ignora.
 
-Dispositivos probados en hardware real: **G502 LIGHTSPEED** (receptor `046d:c539`) y
-**G815** (`046d:c33f`). Cualquier dispositivo Logitech que exponga las mismas
-*features* HID++ debería funcionar; el panel de diagnóstico muestra cuáles tiene el tuyo.
+- Si un driver de OpenMouse lo reconoce, se puede configurar y el servicio le
+  aplica su configuración guardada.
+- Si ninguno lo reconoce, aparece como **«Sin driver · solo detectado»**: cada
+  marca usa su propio protocolo y OpenMouse solo cubre los modelos que alguien
+  ha analizado. No existe un protocolo común para el DPI o las luces.
+
+Probado en hardware real: **G502 LIGHTSPEED** (`046d:c539`) y **G815**
+(`046d:c33f`), tanto por la vía nativa como por el driver Logitech de OpenMouse.
+El resto de marcas usa los drivers de OpenMouse tal cual, sin haberse probado
+en MK//ULTRA con esos dispositivos.
 
 ## Capturas
 
@@ -43,6 +59,9 @@ Dispositivos probados en hardware real: **G502 LIGHTSPEED** (receptor `046d:c539
 
 ![Teclas G y perfiles M](docs/screenshots/05-teclado-teclas-g.png)
 *Teclas G1–G5 y M1–M3 grabadas en la memoria interna del teclado.*
+
+![Ajustes de la aplicación](docs/screenshots/07-ajustes.png)
+*Ajustes: inicio con Windows, comportamiento de ✕ y — (bandeja o barra de tareas) e instalación.*
 
 ## Funciones
 
@@ -61,6 +80,16 @@ Dispositivos probados en hardware real: **G502 LIGHTSPEED** (receptor `046d:c539
 - **Teclas G1–G5 y M1–M3 en memoria interna**: funcionan sin MKUltra, antes de iniciar sesión y en otro PC.
 - **Macros** por banco M1–M3: pulsar/mantener/soltar teclas, escribir texto Unicode, esperas, multimedia y abrir programas o URLs. Grabación desde el teclado: **MR → tecla G → escribe → MR**.
 
+### Ventana, bandeja e instalación
+- Ventana sin marco de Windows, con barra de título propia integrada en el diseño (arrastrar, doble clic para maximizar, ajuste a los bordes, esquinas redondeadas de Windows 11).
+- Icono en la **bandeja del sistema**: clic para abrir, clic derecho → *Salir*.
+- **Ajustes** (⚙ en la barra de título):
+  - **Iniciar con Windows**, opcionalmente oculta en la bandeja.
+  - Botón **✕**: ocultar en la bandeja o cerrar de verdad.
+  - Botón **—**: minimizar a la barra de tareas o a la bandeja.
+- Una sola instancia: abrirla otra vez trae al frente la que ya está en marcha.
+- Al abrir una copia portátil, **ofrece instalarse** en `C:\Program Files\MKUltra` (menú Inicio, entrada en *Aplicaciones instaladas* para desinstalar, servicio de arranque e inicio con Windows). Se puede desactivar con *No volver a preguntar*.
+
 ### Seguridad de las escrituras en flash
 - Copia de seguridad completa en `C:\ProgramData\MKUltra\backups\` antes de cada escritura.
 - Solo se modifican los bytes de lo que cambias; un perfil sin editar se reescribe idéntico.
@@ -70,10 +99,12 @@ Dispositivos probados en hardware real: **G502 LIGHTSPEED** (receptor `046d:c539
 ## Instalación
 
 1. Descarga `mkultra.exe` y `mkultra-service.exe` de la [última release](../../releases/latest) y ponlos en la **misma carpeta**.
-2. Abre `mkultra.exe`.
-3. En el panel **Servicio de arranque** pulsa **INSTALAR** (pide permisos de administrador). El servicio se registra con inicio automático y se reinicia solo si falla.
-4. Ajusta tus dispositivos y pulsa **GUARDAR Y FORZAR**.
-5. Para macros: panel **08 // Macros** → **Iniciar agente** y, si quieres, **Iniciar el agente con Windows**.
+2. Abre `mkultra.exe`. Te preguntará si quieres **instalarla**: pulsa **INSTALAR** y acepta el aviso de Windows. Se copia a `C:\Program Files\MKUltra`, registra el servicio de arranque (inicio automático, se reinicia solo si falla) y, si lo marcas, se inicia con Windows en la bandeja.
+   *(También puedes usarla portátil: **AHORA NO**, y el servicio se instala desde el panel **Servicio de arranque**.)*
+3. Ajusta tus dispositivos y pulsa **GUARDAR Y FORZAR**.
+4. Para macros: panel **08 // Macros** → **Iniciar agente** y, si quieres, **Iniciar el agente con Windows**.
+
+Para desinstalar: *Configuración → Aplicaciones → Aplicaciones instaladas → MK//ULTRA*, o ⚙ → **DESINSTALAR…**. Tu configuración y las copias de seguridad de `C:\ProgramData\MKUltra` se conservan.
 
 > Cierra G HUB antes de usar MK//ULTRA. Si tienes activada la **Iluminación dinámica** de Windows, desactívala para tus dispositivos Logitech (Configuración → Personalización → Iluminación dinámica) o competirá por los colores.
 
@@ -87,7 +118,19 @@ mkultra-service run         # bucle en consola, para depurar
 
 ## Compilar
 
-Requiere Rust estable con la toolchain MSVC.
+Requiere Rust estable con la toolchain MSVC. El bundle de drivers de OpenMouse
+(`crates/mk-core/js/openmouse.bundle.js`) va incluido en el repositorio, así que
+no hace falta Node para compilar.
+
+Para regenerarlo con otra versión de OpenMouse (necesita Node):
+
+```powershell
+git clone https://github.com/OpenMouse-Project/mouse-protocol vendor/mouse-protocol
+git clone https://github.com/OpenMouse-Project/keyboard-protocol vendor/keyboard-protocol
+cd crates/mk-core/js
+npm install
+node build.mjs
+```
 
 ```powershell
 cargo build --release
@@ -101,6 +144,7 @@ Los ejecutables quedan en `target\release\`.
 ```
 crates/
 ├─ mk-core      Transporte HID (hidapi), HID++ 2.0, perfiles internos, macros, configuración
+│  └─ js/       Drivers de OpenMouse + puente WebHID para el motor QuickJS integrado
 ├─ mk-service   Servicio de Windows que aplica la configuración
 └─ mk-gui       Interfaz (egui) + agente de macros (--agent)
 ```
@@ -112,6 +156,8 @@ crates/
 ### Herramientas de diagnóstico
 
 ```powershell
+cargo run -p mk-core --example universal                # ratones y teclados de cualquier marca y su driver (solo lectura)
+cargo run -p mk-core --example om_probe                 # interfaces HID con sus informes, como las ve OpenMouse (solo lectura)
 cargo run -p mk-core --example probe                    # lista dispositivos, features y estado (solo lectura)
 cargo run -p mk-core --example onboard_dump             # decodifica la memoria interna y hace copia de seguridad
 cargo run -p mk-core --example sector -- keyboard 1     # volcado hexadecimal de un sector
@@ -132,5 +178,8 @@ sondeo) está portado del **[OpenMouse Project](https://github.com/OpenMouse-Pro
 **[NOTICE.md](NOTICE.md)**, junto con las demás referencias (documentación HID++
 de Logitech, Solaar, libratbag y OpenRGB).
 
-Logitech, G502, G815, LIGHTSPEED y G HUB son marcas de Logitech. Este proyecto no
-está afiliado a Logitech ni al OpenMouse Project.
+Los drivers de ratones y teclados de otras marcas **son los de OpenMouse**,
+incluidos sin modificar (salvo un ajuste de rendimiento documentado en NOTICE.md).
+
+Las marcas citadas pertenecen a sus propietarios. Este proyecto no está
+afiliado a ningún fabricante ni al OpenMouse Project.

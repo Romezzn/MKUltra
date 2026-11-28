@@ -22,11 +22,48 @@ pub struct Config {
     /// Keyed by `LogiDevice::key()`.
     #[serde(default)]
     pub devices: BTreeMap<String, DeviceConfig>,
+    /// Devices of any brand handled by an OpenMouse driver, keyed by
+    /// `openmouse::GenericDevice::key`.
+    #[serde(default)]
+    pub generic: BTreeMap<String, GenericConfig>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { version: CONFIG_VERSION, devices: BTreeMap::new() }
+        Self { version: CONFIG_VERSION, devices: BTreeMap::new(), generic: BTreeMap::new() }
+    }
+}
+
+/// Settings for a device driven by an OpenMouse driver: the driver calls
+/// that reproduce them (e.g. `setDpi(1600)`), replayed in order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GenericConfig {
+    pub name: String,
+    #[serde(default = "yes")]
+    pub enforce: bool,
+    #[serde(default)]
+    pub calls: Vec<GenericCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GenericCall {
+    pub method: String,
+    /// Arguments, as a JSON array.
+    pub args: serde_json::Value,
+}
+
+impl GenericConfig {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into(), enforce: true, calls: Vec::new() }
+    }
+    /// Record a setting: replaces an earlier call to the same method and
+    /// moves it last, so replay keeps the user's order.
+    pub fn set(&mut self, method: &str, args: serde_json::Value) {
+        self.calls.retain(|c| c.method != method);
+        self.calls.push(GenericCall { method: method.to_string(), args });
+    }
+    pub fn get(&self, method: &str) -> Option<&serde_json::Value> {
+        self.calls.iter().find(|c| c.method == method).map(|c| &c.args)
     }
 }
 

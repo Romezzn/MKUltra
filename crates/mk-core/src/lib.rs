@@ -15,6 +15,7 @@ pub mod keys;
 pub mod lighting;
 pub mod macros;
 pub mod onboard;
+pub mod openmouse;
 pub mod transport;
 
 pub use hidapi::HidApi;

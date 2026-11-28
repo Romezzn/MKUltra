@@ -19,7 +19,7 @@ use windows_service::{define_windows_service, service_dispatcher};
 
 pub const SERVICE_NAME: &str = "MKUltra";
 const DISPLAY_NAME: &str = "MKUltra Device Enforcer";
-const DESCRIPTION: &str = "Aplica la configuración de ratón y teclado (HID++) desde el arranque, antes de iniciar sesión.";
+const DESCRIPTION: &str = "Aplica la configuración de ratones y teclados desde el arranque, antes de iniciar sesión.";
 
 define_windows_service!(ffi_service_main, service_main);
 
@@ -107,6 +107,25 @@ pub fn install() -> Result<()> {
     }
     println!("Servicio {SERVICE_NAME} instalado e iniciado.");
     Ok(())
+}
+
+/// Replace the running service with this binary: stop it, wait, then
+/// `install` (which re-points the service here and starts it).
+pub fn update() -> Result<()> {
+    if let Ok(manager) = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT) {
+        if let Ok(service) = manager.open_service(SERVICE_NAME, ServiceAccess::STOP | ServiceAccess::QUERY_STATUS) {
+            if service.query_status()?.current_state != ServiceState::Stopped {
+                let _ = service.stop();
+                for _ in 0..40 {
+                    if service.query_status()?.current_state == ServiceState::Stopped {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        }
+    }
+    install()
 }
 
 pub fn uninstall() -> Result<()> {

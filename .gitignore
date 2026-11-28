@@ -2,3 +2,5 @@
 /vendor
 /spike
 /dist
+/crates/mk-core/js/node_modules
+/crates/mk-core/js/openmouse.marked.js

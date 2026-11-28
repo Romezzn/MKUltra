@@ -89,9 +89,15 @@ pub fn autostart_enabled() -> bool {
 }
 
 pub fn set_autostart(on: bool) -> bool {
+    let exe = std::env::current_exe().unwrap_or_default();
+    set_autostart_for(on, &exe)
+}
+
+/// Same as [`set_autostart`], for a given executable (the installed copy).
+pub fn set_autostart_for(on: bool, exe: &std::path::Path) -> bool {
     let mut cmd = std::process::Command::new("reg");
     if on {
-        let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+        let exe = exe.display().to_string();
         cmd.args(["add", RUN_KEY, "/v", RUN_VALUE, "/t", "REG_SZ", "/d", &format!("\"{exe}\" --agent"), "/f"]);
     } else {
         cmd.args(["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]);

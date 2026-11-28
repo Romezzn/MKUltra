@@ -5,10 +5,36 @@ MKUltra es software libre bajo la **GNU Affero General Public License v3.0 o pos
 
 ## OpenMouse Project
 
-Una parte del conocimiento de protocolo de MKUltra procede del
-[OpenMouse Project](https://github.com/OpenMouse-Project), distribuido bajo
-**AGPL-3.0-or-later**. MKUltra no incluye su código TypeScript; lo usa como
-referencia y porta a Rust lo siguiente:
+MKUltra usa el [OpenMouse Project](https://github.com/OpenMouse-Project),
+distribuido bajo **AGPL-3.0-or-later**, de dos maneras.
+
+### Drivers incluidos (soporte universal)
+
+MKUltra **incluye los drivers de OpenMouse** para configurar ratones y teclados
+de cualquier marca que cubran:
+
+| Paquete | Versión incluida |
+|---|---|
+| [`mouse-protocol`](https://github.com/OpenMouse-Project/mouse-protocol) | commit `088b7dd` (26-11-2026) |
+| [`keyboard-protocol`](https://github.com/OpenMouse-Project/keyboard-protocol) | commit `abe8bde` (26-11-2026) |
+
+- Se empaquetan en `crates/mk-core/js/openmouse.bundle.js` con
+  `crates/mk-core/js/build.mjs` (esbuild) junto al puente de MKUltra
+  (`crates/mk-core/js/entry.js`), que implementa WebHID y las APIs de navegador
+  que esperan los drivers sobre la API HID nativa de Windows.
+- El bundle se ejecuta con el motor **QuickJS** (MIT) a través de **rquickjs** (MIT).
+- Los drivers se incluyen **sin modificar**, con una excepción aplicada al
+  empaquetar (ver `PATCHES` en `build.mjs`): en
+  `mouse-protocol/src/drivers/utechsmart/hid.ts`, la tabla de nombres de
+  botones se construye al primer uso en lugar de al cargar el módulo, porque en
+  QuickJS esa inicialización tardaba 38 s. El comportamiento del driver no cambia.
+- El código fuente completo de ambos paquetes está en sus repositorios
+  públicos, en las versiones indicadas.
+
+### Protocolo portado a Rust (Logitech nativo)
+
+Para los dispositivos Logitech HID++, MKUltra usa su propia implementación en
+Rust, que porta de OpenMouse lo siguiente:
 
 | Archivo de MKUltra | Qué se ha portado o contrastado | Origen en OpenMouse |
 |---|---|---|
